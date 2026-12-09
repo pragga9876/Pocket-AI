@@ -38,7 +38,9 @@ export TEMP="${USB_ROOT}/data/tmp"
 export TMPDIR="${USB_ROOT}/data/tmp"
 export XDG_CACHE_HOME="${USB_ROOT}/data/cache"
 export XDG_DATA_HOME="${USB_ROOT}/data"
-export HF_HOME="${USB_ROOT}/data/cache/huggingface"
+export HF_HOME="${USB_ROOT}/models/embeddings/huggingface"
+export HF_HUB_CACHE="${USB_ROOT}/models/embeddings/hub"
+export HF_ASSETS_CACHE="${USB_ROOT}/models/embeddings/assets"
 export TORCH_HOME="${USB_ROOT}/data/cache/torch"
 export FASTEMBED_CACHE_PATH="${USB_ROOT}/models/embeddings"
 export PYTHONPYCACHEPREFIX="${USB_ROOT}/data/cache/pycache"
@@ -71,16 +73,39 @@ done
 
 # Locate portable Python runtime
 PY_EXE=""
-if [ -x "${USB_ROOT}/bin/${PLATFORM_TAG}/python/bin/python3" ]; then
+if [ -x "${USB_ROOT}/.venv/bin/python" ]; then
+  . "${USB_ROOT}/.venv/bin/activate"
+  PY_EXE="${USB_ROOT}/.venv/bin/python"
+elif [ -x "${USB_ROOT}/bin/${PLATFORM_TAG}/python/bin/python3" ]; then
   PY_EXE="${USB_ROOT}/bin/${PLATFORM_TAG}/python/bin/python3"
 elif [ -x "${USB_ROOT}/bin/${PLATFORM_TAG}/venv/bin/python3" ]; then
   PY_EXE="${USB_ROOT}/bin/${PLATFORM_TAG}/venv/bin/python3"
 elif command -v python3 >/dev/null 2>&1; then
-  PY_EXE="$(command -v python3)"
-  echo "[INFO] Portable Python not found in bin/${PLATFORM_TAG}/python; using host python3."
+  echo "[INFO] Creating a project-local Python environment..."
+  python3 -m venv "${USB_ROOT}/.venv" || {
+    echo "[ERROR] Could not create .venv; install Python 3 with venv support."
+    exit 1
+  }
+  . "${USB_ROOT}/.venv/bin/activate"
+  PY_EXE="${USB_ROOT}/.venv/bin/python"
 else
   echo "[ERROR] No Python 3 runtime found in bin/${PLATFORM_TAG}/python or PATH."
   exit 1
+fi
+
+if ! "${PY_EXE}" -c "import fastapi, uvicorn, fastembed, faiss, fitz, httpx, numpy, psutil, pypdf" >/dev/null 2>&1; then
+  echo "[INFO] Installing or repairing backend dependencies..."
+  "${PY_EXE}" -m pip install --disable-pip-version-check -r "${USB_ROOT}/backend/requirements.txt" || {
+    echo "[ERROR] Dependency installation failed. Check internet access and backend/requirements.txt."
+    exit 1
+  }
+fi
+
+if [ ! -x "${USB_ROOT}/bin/${PLATFORM_TAG}/llama-server" ]; then
+  echo "[WARN] llama-server is not staged in bin/${PLATFORM_TAG}; add it or run setup_usb.py."
+fi
+if ! find "${USB_ROOT}/models" -maxdepth 1 -type f -name '*.gguf' -print -quit | grep -q .; then
+  echo "[WARN] No chat GGUF model found in models; run setup_usb.py."
 fi
 
 echo "============================================================================"
@@ -124,5 +149,9 @@ while [ $i -lt 90 ]; do
   i=$((i + 1))
   sleep 0.5
 done
+
+if [ "$i" -eq 90 ]; then
+  echo "[WARN] Backend did not respond yet. Check ${USB_ROOT}/data/logs/backend.log."
+fi
 
 wait "${SERVER_PID}"

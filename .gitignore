@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+data/cache/
+data/logs/
+data/chats/
+vector_store/
+bin/
+models/*.gguf
+models/embeddings/
+study_materials/*.pdf

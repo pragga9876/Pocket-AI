@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent / "backend"
 sys.path.insert(0, str(BACKEND_DIR))
@@ -18,8 +19,11 @@ from hardware_router import (  # noqa: E402
     build_llama_server_command,
     compute_gpu_layers,
     discover_models,
+    find_llama_binary_candidates,
 )
+from seed_resources import SEED_RESOURCES, ensure_seed_resources  # noqa: E402
 from rag_engine import (  # noqa: E402
+    LocalEmbedder,
     PortableRAGStore,
     build_llm_payload,
     build_rag_messages,
@@ -116,10 +120,56 @@ class TestHardwareRouter(unittest.TestCase):
                 rec_high,
                 high_hw,
             )
-            self.assertIn("--mmap", cmd)
-            self.assertIn("--no-mlock", cmd)
+            self.assertIn("mmap", cmd)
             self.assertIn("127.0.0.1", cmd)
             self.assertIn("-ngl", cmd)
+            cpu_cmd = build_llama_server_command(
+                Path("/usb/bin/win-x64/cpu/llama-server.exe"),
+                rec_high,
+                high_hw,
+                force_cpu=True,
+            )
+            self.assertEqual(cpu_cmd[cpu_cmd.index("-ngl") + 1], "0")
+
+    def test_binary_resolution_orders_gpu_cpu_and_path_fallbacks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            platform_dir = root / "win-x64"
+            cpu_dir = platform_dir / "cpu"
+            cpu_dir.mkdir(parents=True)
+            gpu_binary = platform_dir / "llama-server.exe"
+            cpu_binary = cpu_dir / "llama-server.exe"
+            path_binary = root / "path-llama-server.exe"
+            gpu_binary.touch()
+            cpu_binary.touch()
+            with (
+                patch("hardware_router.BIN_DIR", root),
+                patch("hardware_router.shutil.which", return_value=str(path_binary)),
+            ):
+                candidates = find_llama_binary_candidates("win-x64")
+
+            self.assertEqual(
+                candidates,
+                [(gpu_binary, False), (cpu_binary, True), (path_binary, True)],
+            )
+
+
+class TestLocalEmbedder(unittest.TestCase):
+    def test_fastembed_uses_local_files_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                patch("rag_engine.EMBEDDINGS_DIR", Path(tmp)),
+                patch("rag_engine.TextEmbedding") as text_embedding,
+            ):
+                text_embedding.return_value = object()
+                embedder = LocalEmbedder()
+
+                self.assertTrue(embedder._init_fastembed())
+                text_embedding.assert_called_once_with(
+                    model_name="BAAI/bge-small-en-v1.5",
+                    cache_dir=tmp,
+                    local_files_only=True,
+                )
 
 
 class TestRAGEngine(unittest.TestCase):
@@ -162,6 +212,7 @@ class TestRAGEngine(unittest.TestCase):
             self.assertIn("<retrieved_context>", messages[0]["content"])
             self.assertIn("Cellular_Biology.md", messages[0]["content"])
             self.assertIn("Conflict Handling", messages[0]["content"])
+            self.assertIn("[Compiler_Design.pdf, Page 142]", messages[0]["content"])
 
             payload = build_llm_payload(messages, stream=True, study_mode=True)
             self.assertEqual(payload["temperature"], 0.1)
@@ -174,6 +225,22 @@ class TestRAGEngine(unittest.TestCase):
                 study_mode=True,
             )
             self.assertFalse(unrelated_evidence)
+
+
+class TestSeedResources(unittest.TestCase):
+    def test_seed_only_below_five_files_and_is_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            study_dir = Path(tmp)
+            for index in range(5):
+                (study_dir / f"existing-{index}.txt").write_text("existing", encoding="utf-8")
+            self.assertEqual(ensure_seed_resources(study_dir), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            study_dir = Path(tmp)
+            created = ensure_seed_resources(study_dir)
+            self.assertEqual(len(created), len(SEED_RESOURCES))
+            self.assertEqual(ensure_seed_resources(study_dir), [])
+            self.assertTrue(all(path.is_file() for path in created))
 
 
 if __name__ == "__main__":

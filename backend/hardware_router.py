@@ -452,10 +452,14 @@ def discover_models(hw: HardwareProfile, models_dir: Path = MODELS_DIR) -> list[
         if not any(marker in p.name.lower() for marker in EMBEDDING_NAME_MARKERS)
     )
 
-    # Usable memory budget: mmap allows OS page cache sharing, so 78% of total RAM
-    # or 90% of dedicated VRAM is a safe ceiling without OOM thrashing.
-    ram_budget = max(hw.ram_available_gb * 0.92, hw.ram_total_gb * 0.78)
-    memory_budget = max(ram_budget, hw.effective_vram_gb * 0.92)
+    # Prefer currently available memory while retaining a small floor for a newly
+    # booted machine whose OS reports little free RAM despite having usable cache.
+    ram_budget = max(hw.ram_available_gb * 0.82, min(hw.ram_total_gb * 0.35, 3.0))
+    gpu_budget = max(
+        (gpu.vram_free_gb or gpu.vram_total_gb for gpu in hw.gpus),
+        default=hw.effective_vram_gb,
+    )
+    memory_budget = max(ram_budget, gpu_budget * 0.92)
 
     tier_rank = {"low": 1, "mid": 2, "high": 3}
     target_rank = tier_rank.get(hw.tier, 1)
@@ -489,7 +493,9 @@ def discover_models(hw: HardwareProfile, models_dir: Path = MODELS_DIR) -> list[
         c for c in candidates if c.fits_hardware and tier_rank[c.tier] <= target_rank
     ]
     if not eligible:
-        eligible = [c for c in candidates if c.fits_hardware] or candidates
+        eligible = [c for c in candidates if c.fits_hardware]
+    if not eligible:
+        eligible = [min(candidates, key=lambda candidate: candidate.estimated_ram_gb)]
 
     best = max(eligible, key=lambda c: (tier_rank[c.tier], c.size_gb))
     best.is_recommended = True
@@ -499,8 +505,10 @@ def discover_models(hw: HardwareProfile, models_dir: Path = MODELS_DIR) -> list[
     )
 
 
-def find_llama_binary(platform_tag: str | None = None) -> Path | None:
-    """Locate portable `llama-server` or `llamafile` inside USB `/bin`."""
+def find_llama_binary_candidates(
+    platform_tag: str | None = None,
+) -> list[tuple[Path, bool]]:
+    """Return local GPU/CPU binaries followed by safe system-PATH candidates."""
     tag = platform_tag or get_platform_tag()
     is_win = tag.startswith("win")
     names = (
@@ -508,29 +516,40 @@ def find_llama_binary(platform_tag: str | None = None) -> Path | None:
         if is_win
         else ("llama-server", "llamafile")
     )
-
     search_dirs = [
-        BIN_DIR / tag,
-        BIN_DIR / tag / "llama",
-        BIN_DIR,
+        (BIN_DIR / tag, False),
+        (BIN_DIR / tag / "vulkan", False),
+        (BIN_DIR / tag / "llama", False),
+        (BIN_DIR / tag / "cpu", True),
+        (BIN_DIR, True),
     ]
-    for directory in search_dirs:
+
+    candidates: list[tuple[Path, bool]] = []
+    seen: set[Path] = set()
+    for directory, force_cpu in search_dirs:
         for exe_name in names:
             candidate = directory / exe_name
-            if candidate.is_file():
+            if candidate.is_file() and candidate not in seen:
                 if not is_win and not os.access(candidate, os.X_OK):
                     try:
                         candidate.chmod(candidate.stat().st_mode | 0o755)
-                    except OSError:
-                        pass
-                return candidate
+                    except OSError as exc:
+                        logger.warning("Could not mark inference binary executable: %s", exc)
+                candidates.append((candidate, force_cpu))
+                seen.add(candidate)
 
-    # Last-resort check on PATH if user pre-installed llama-server
     for exe_name in names:
-        found = shutil.which(exe_name)
-        if found:
-            return Path(found)
-    return None
+        path = shutil.which(exe_name)
+        if path and Path(path) not in seen:
+            candidates.append((Path(path), True))
+            seen.add(Path(path))
+    return candidates
+
+
+def find_llama_binary(platform_tag: str | None = None) -> Path | None:
+    """Locate the preferred portable `llama-server` or `llamafile`."""
+    candidates = find_llama_binary_candidates(platform_tag)
+    return candidates[0][0] if candidates else None
 
 
 def find_embedding_gguf(embeddings_dir: Path = EMBEDDINGS_DIR) -> Path | None:
@@ -560,19 +579,42 @@ def compute_gpu_layers(hw: HardwareProfile, candidate: ModelCandidate) -> int:
     return 0
 
 
+_BINARY_HELP_CACHE: dict[str, str] = {}
+
+
+def _probe_binary_flags(binary_path: Path) -> dict[str, bool]:
+    """Detect whether `llama-server` uses modern `--load-mode` / `--reasoning` flags."""
+    key = str(binary_path)
+    help_text = _BINARY_HELP_CACHE.get(key)
+    if help_text is None:
+        if binary_path.exists():
+            help_text = _run_quiet([str(binary_path), "--help"], timeout=4.0)
+        else:
+            help_text = ""
+        _BINARY_HELP_CACHE[key] = help_text
+    # Default to modern llama.cpp (--load-mode mmap) when help output confirms it,
+    # or legacy (--mmap --no-mlock) when `--mmap` appears as a standalone flag.
+    has_load_mode = "--load-mode" in help_text or not help_text
+    has_reasoning = "--reasoning " in help_text or "--reasoning," in help_text
+    return {"load_mode": has_load_mode, "reasoning": has_reasoning}
+
+
 def build_llama_server_command(
     binary_path: Path,
     model: ModelCandidate,
     hw: HardwareProfile,
     port: int = LLM_SERVER_PORT,
+    force_cpu: bool = False,
 ) -> list[str]:
-    """Build the optimal `llama-server` CLI command tuned for USB 3.2 `--mmap` I/O."""
+    """Build the optimal `llama-server` CLI command tuned for USB 3.2 mmap I/O."""
     threads = max(2, min(hw.physical_cores, 16))
     batch_threads = max(threads, min(hw.logical_cores, 16))
-    ngl = compute_gpu_layers(hw, model)
+    ngl = 0 if force_cpu else compute_gpu_layers(hw, model)
     ctx_size = model.recommended_ctx
     if hw.ram_total_gb <= 8.0:
         ctx_size = min(ctx_size, 4096)
+
+    flags = _probe_binary_flags(binary_path)
 
     cmd = [
         str(binary_path),
@@ -594,10 +636,14 @@ def build_llama_server_command(
         "512",
         "-ub",
         "256",
-        "--mmap",
-        "--no-mlock",
         "--jinja",
     ]
+    if flags["load_mode"]:
+        cmd.extend(["--load-mode", "mmap"])
+    else:
+        cmd.extend(["--mmap", "--no-mlock"])
+    if flags["reasoning"]:
+        cmd.extend(["--reasoning", "off"])
     if ngl > 0:
         cmd.extend(["-fa", "on"])
     return cmd
@@ -647,12 +693,13 @@ class InferenceServerManager:
         """Start (or restart) `llama-server` with either the selected or recommended model."""
         with self._lock:
             self.refresh_catalog()
-            self.binary_path = find_llama_binary(self.hardware.platform_tag)
+            binary_candidates = find_llama_binary_candidates(self.hardware.platform_tag)
+            self.binary_path = binary_candidates[0][0] if binary_candidates else None
 
-            if self.binary_path is None:
+            if not binary_candidates:
                 self.last_error = (
-                    f"Inference binary `llama-server` not found under `bin/{self.hardware.platform_tag}/`. "
-                    "Run `setup_usb.py` or copy llama.cpp binaries onto the USB drive."
+                    f"Inference binary `llama-server` not found under `bin/{self.hardware.platform_tag}/` "
+                    "or on PATH. Run `setup_usb.py` or add llama.cpp to the USB drive."
                 )
                 logger.warning(self.last_error)
                 return {"started": False, "error": self.last_error}
@@ -674,46 +721,68 @@ class InferenceServerManager:
                 chosen = next((m for m in self.models if m.is_recommended), self.models[0])
 
             self._stop_llm_locked()
-            cmd = build_llama_server_command(self.binary_path, chosen, self.hardware, LLM_SERVER_PORT)
-            self.last_command = cmd
-
             LOGS_DIR.mkdir(parents=True, exist_ok=True)
-            log_file = open(LOGS_DIR / "llama_server.log", "wb")
-
             creationflags = 0
             if platform.system() == "Windows" and hasattr(subprocess, "CREATE_NO_WINDOW"):
                 creationflags = subprocess.CREATE_NO_WINDOW
 
-            logger.info("Launching llama-server: %s", " ".join(cmd))
-            try:
-                self.process = subprocess.Popen(
-                    cmd,
-                    stdout=log_file,
-                    stderr=subprocess.STDOUT,
-                    cwd=str(self.binary_path.parent),
-                    creationflags=creationflags,
-                )
-            except OSError as exc:
-                log_file.close()
-                self.last_error = f"Failed to launch llama-server: {exc}"
-                logger.error(self.last_error)
-                return {"started": False, "error": self.last_error}
+            gpu_requested = compute_gpu_layers(self.hardware, chosen) > 0
+            attempts: list[tuple[Path, bool]] = []
+            for binary, force_cpu in binary_candidates:
+                modes = (force_cpu, True) if gpu_requested and not force_cpu else (True,)
+                for cpu_mode in modes:
+                    attempt = (binary, cpu_mode)
+                    if attempt not in attempts:
+                        attempts.append(attempt)
 
-            ready = self._wait_for_health(LLM_SERVER_PORT, timeout_s=60.0)
-            if not ready:
-                self.last_error = (
-                    "llama-server exited or timed out during startup. Check data/logs/llama_server.log."
+            failures: list[str] = []
+            for binary, force_cpu in attempts:
+                self.binary_path = binary
+                cmd = build_llama_server_command(
+                    binary, chosen, self.hardware, LLM_SERVER_PORT, force_cpu=force_cpu
+                )
+                self.last_command = cmd
+                logger.info(
+                    "Launching llama-server%s: %s",
+                    " in CPU fallback mode" if force_cpu else "",
+                    " ".join(cmd),
+                )
+                try:
+                    with open(LOGS_DIR / "llama_server.log", "wb") as log_file:
+                        self.process = subprocess.Popen(
+                            cmd,
+                            stdout=log_file,
+                            stderr=subprocess.STDOUT,
+                            cwd=str(binary.parent),
+                            creationflags=creationflags,
+                        )
+                except OSError as exc:
+                    failures.append(f"{binary}: {exc}")
+                    logger.warning("Could not launch inference binary %s: %s", binary, exc)
+                    self.process = None
+                    continue
+
+                if self._wait_for_health(LLM_SERVER_PORT, timeout_s=60.0) and self.is_running():
+                    self.active_model = chosen
+                    self.last_error = None
+                    return {"started": True, "model": chosen.to_dict(), "command": cmd}
+
+                process_status = (
+                    f"exit code {self.process.returncode}"
+                    if self.process is not None and self.process.poll() is not None
+                    else "startup timed out"
+                )
+                failures.append(
+                    f"{binary} ({'CPU' if force_cpu else 'GPU'} mode): {process_status}"
                 )
                 self._stop_llm_locked()
-                return {"started": False, "error": self.last_error}
 
-            self.active_model = chosen
-            self.last_error = None
-            return {
-                "started": True,
-                "model": chosen.to_dict(),
-                "command": cmd,
-            }
+            self.last_error = (
+                "llama-server failed with all available binary/mode combinations. "
+                "Check data/logs/llama_server.log. Attempts: " + "; ".join(failures)
+            )
+            logger.error(self.last_error)
+            return {"started": False, "error": self.last_error}
 
     def start_embedding_server(self) -> bool:
         """Start secondary lightweight `llama-server --embedding` if an embedding GGUF exists."""
@@ -725,6 +794,7 @@ class InferenceServerManager:
         if binary is None or embed_gguf is None:
             return False
 
+        flags = _probe_binary_flags(binary)
         cmd = [
             str(binary),
             "-m",
@@ -738,22 +808,24 @@ class InferenceServerManager:
             str(max(2, min(self.hardware.physical_cores, 8))),
             "-ngl",
             "0",
-            "--mmap",
-            "--no-mlock",
         ]
+        if flags["load_mode"]:
+            cmd.extend(["--load-mode", "mmap"])
+        else:
+            cmd.extend(["--mmap", "--no-mlock"])
         LOGS_DIR.mkdir(parents=True, exist_ok=True)
-        log_file = open(LOGS_DIR / "llama_embed.log", "wb")
         creationflags = 0
         if platform.system() == "Windows" and hasattr(subprocess, "CREATE_NO_WINDOW"):
             creationflags = subprocess.CREATE_NO_WINDOW
         try:
-            self.embed_process = subprocess.Popen(
-                cmd,
-                stdout=log_file,
-                stderr=subprocess.STDOUT,
-                cwd=str(binary.parent),
-                creationflags=creationflags,
-            )
+            with open(LOGS_DIR / "llama_embed.log", "wb") as log_file:
+                self.embed_process = subprocess.Popen(
+                    cmd,
+                    stdout=log_file,
+                    stderr=subprocess.STDOUT,
+                    cwd=str(binary.parent),
+                    creationflags=creationflags,
+                )
             deadline = time.monotonic() + 20.0
             while time.monotonic() < deadline:
                 if self.embed_process.poll() is not None:
@@ -765,7 +837,7 @@ class InferenceServerManager:
                     pass
                 time.sleep(0.3)
         except OSError:
-            log_file.close()
+            pass
         return False
 
     def _stop_llm_locked(self) -> None:

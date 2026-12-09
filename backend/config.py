@@ -97,6 +97,28 @@ MODEL_CATALOG: tuple[ModelProfile, ...] = (
         description="Balanced 8B model for mid-spec laptops (16 GB RAM or entry GPU).",
     ),
     ModelProfile(
+        tier="mid",
+        display_name="Qwen3 4B (Q4_K_M)",
+        filename_patterns=("qwen3-4b", "qwen3_4b"),
+        min_ram_gb=6.0,
+        min_vram_gb=3.5,
+        estimated_ram_gb=3.4,
+        default_ctx=8192,
+        recommended_gpu_layers=99,
+        description="Fast high-reasoning 4B model for 8-16 GB RAM laptops and entry GPUs.",
+    ),
+    ModelProfile(
+        tier="mid",
+        display_name="Qwen2.5 Coder 3B Instruct (Q4_K_M)",
+        filename_patterns=("qwen2.5-coder-3b", "qwen2.5-3b", "qwen2.5_3b"),
+        min_ram_gb=5.0,
+        min_vram_gb=3.0,
+        estimated_ram_gb=2.9,
+        default_ctx=8192,
+        recommended_gpu_layers=99,
+        description="Fast 3B STEM & coding instruct model for 8-16 GB RAM systems.",
+    ),
+    ModelProfile(
         tier="low",
         display_name="Phi-4 Mini Instruct (Q4_K_M)",
         filename_patterns=("phi-4-mini", "phi4-mini", "phi-3.5-mini"),
@@ -110,13 +132,24 @@ MODEL_CATALOG: tuple[ModelProfile, ...] = (
     ModelProfile(
         tier="low",
         display_name="Qwen3 1.7B (Q4_K_M)",
-        filename_patterns=("qwen3-1.7b", "qwen3_1.7b", "qwen2.5-1.5b", "qwen3-0.6b"),
+        filename_patterns=("qwen3-1.7b", "qwen3_1.7b", "qwen2.5-1.5b"),
         min_ram_gb=2.5,
         min_vram_gb=0.0,
         estimated_ram_gb=1.8,
         default_ctx=4096,
         recommended_gpu_layers=0,
-        description="Ultra-light 1.7B model for low-spec PCs (<=8 GB RAM, CPU-only).",
+        description="Fast 1.7B model for low-spec PCs (<=8 GB RAM, CPU-only).",
+    ),
+    ModelProfile(
+        tier="low",
+        display_name="Qwen3 0.6B (Q8_0 / Q4_K_M)",
+        filename_patterns=("qwen3-0.6b", "qwen3_0.6b", "qwen2.5-0.5b", "smollm2"),
+        min_ram_gb=1.5,
+        min_vram_gb=0.0,
+        estimated_ram_gb=0.9,
+        default_ctx=4096,
+        recommended_gpu_layers=0,
+        description="Ultra-light sub-1B model for instant boot on 4 GB RAM or older CPUs.",
     ),
 )
 
@@ -145,7 +178,9 @@ def enforce_usb_isolation() -> None:
     os.environ["TMPDIR"] = tmp_str
     os.environ["XDG_CACHE_HOME"] = cache_str
     os.environ["XDG_DATA_HOME"] = str(DATA_DIR)
-    os.environ["HF_HOME"] = str(CACHE_DIR / "huggingface")
+    os.environ["HF_HOME"] = str(EMBEDDINGS_DIR / "huggingface")
+    os.environ["HF_HUB_CACHE"] = str(EMBEDDINGS_DIR / "hub")
+    os.environ["HF_ASSETS_CACHE"] = str(EMBEDDINGS_DIR / "assets")
     os.environ["TORCH_HOME"] = str(CACHE_DIR / "torch")
     os.environ["FASTEMBED_CACHE_PATH"] = str(EMBEDDINGS_DIR)
     os.environ["CHROMA_CACHE_DIR"] = str(CACHE_DIR / "chroma")

@@ -45,9 +45,12 @@ from config import (
 logger = logging.getLogger("portable_tutor.rag")
 
 try:
-    import fitz  # PyMuPDF
+    import pymupdf as fitz  # PyMuPDF
 except ImportError:  # pragma: no cover
-    fitz = None  # type: ignore[assignment]
+    try:
+        import fitz  # type: ignore[no-redef]
+    except ImportError:
+        fitz = None  # type: ignore[assignment]
 
 try:
     from pypdf import PdfReader
@@ -194,7 +197,7 @@ class LocalEmbedder:
         self.backend_name: str = "uninitialized"
         self.dim: int = 384
         self._fastembed_model: Any = None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
     def _init_fastembed(self) -> bool:
         if TextEmbedding is None:
@@ -204,7 +207,7 @@ class LocalEmbedder:
             self._fastembed_model = TextEmbedding(
                 model_name="BAAI/bge-small-en-v1.5",
                 cache_dir=str(EMBEDDINGS_DIR),
-                local_files_only=self._has_cached_fastembed(),
+                local_files_only=True,
             )
             self.backend_name = "fastembed:BAAI/bge-small-en-v1.5"
             self.dim = 384
@@ -261,23 +264,51 @@ class LocalEmbedder:
         self.dim = dim
         return _l2_normalize(mat)
 
-    def embed(self, texts: list[str]) -> np.ndarray:
+    def _uses_nomic_prefixes(self) -> bool:
+        if "nomic" in self.backend_name.lower():
+            return True
+        if EMBEDDINGS_DIR.exists():
+            return any("nomic" in p.name.lower() for p in EMBEDDINGS_DIR.glob("*.gguf"))
+        return False
+
+    def resolve_backend(self) -> str:
+        """Determine active offline embedding backend without re-initializing unnecessarily."""
+        with self._lock:
+            if self._fastembed_model is not None:
+                return self.backend_name
+            if self._has_cached_fastembed() and self._init_fastembed():
+                return self.backend_name
+            if self._llama_embed_available():
+                self.backend_name = (
+                    "llama-server:nomic-embed-text"
+                    if self._uses_nomic_prefixes()
+                    else "llama-server:gguf-embeddings"
+                )
+                return self.backend_name
+            if self.backend_name == "uninitialized" and self._init_fastembed():
+                return self.backend_name
+            self.backend_name = "hashed-ngram-fallback"
+            return self.backend_name
+
+    def embed(self, texts: list[str], is_query: bool = False) -> np.ndarray:
         if not texts:
             return np.zeros((0, self.dim), dtype=np.float32)
 
         with self._lock:
-            if self._fastembed_model is not None or (
-                self.backend_name == "uninitialized" and self._init_fastembed()
-            ):
+            backend = self.resolve_backend()
+            if backend.startswith("fastembed:") and self._fastembed_model is not None:
                 vecs = list(self._fastembed_model.embed(texts))
                 arr = np.asarray(vecs, dtype=np.float32)
                 self.dim = arr.shape[1]
                 return _l2_normalize(arr)
 
-            if self._llama_embed_available():
+            if backend.startswith("llama-server:"):
                 try:
-                    self.backend_name = "llama-server:gguf-embeddings"
-                    return self._embed_via_llama_server(texts)
+                    prepared = texts
+                    if self._uses_nomic_prefixes():
+                        prefix = "search_query: " if is_query else "search_document: "
+                        prepared = [prefix + t for t in texts]
+                    return self._embed_via_llama_server(prepared)
                 except Exception as exc:
                     logger.warning("llama-server embedding failed (%s); falling back.", exc)
 
@@ -632,10 +663,11 @@ class PortableRAGStore:
 
             added_or_updated: list[str] = []
             errors: list[dict[str, str]] = []
+            active_embed_backend = self.embedder.resolve_backend()
             embed_backend_changed = (
                 bool(self.manifest)
                 and any(
-                    meta.get("embed_backend") != self.embedder.backend_name
+                    meta.get("embed_backend") != active_embed_backend
                     for meta in self.manifest.values()
                 )
             )
@@ -750,7 +782,7 @@ class PortableRAGStore:
                     return []
 
             # 1. Dense semantic similarity
-            q_vec = self.embedder.embed([query])
+            q_vec = self.embedder.embed([query], is_query=True)
             if len(self.vectors) == len(self.chunks) and self.vectors.shape[1] == q_vec.shape[1]:
                 if self._faiss_index is not None and not selected_sources:
                     k_fetch = min(len(self.chunks), top_k * 4)
@@ -818,7 +850,7 @@ STRICT_STUDY_SYSTEM_PROMPT_TEMPLATE = """You are an offline Academic Study Assis
 2. **Zero Hallucination Fallback:** If the `<retrieved_context>` does not contain enough information to answer the question completely, reply immediately with:
    *"I cannot find the answer to this in your uploaded books/PDFs. Please upload the relevant chapter or check another document."*
    Do NOT attempt to guess or fill in missing details.
-3. **Mandatory Inline Citations:** Every claim, definition, or formula you state MUST end with its source filename and page number in brackets, e.g., `[Compiler_Design.pdf, p. 142]`.
+3. **Mandatory Inline Citations:** Every claim, definition, or formula you state MUST end with its source filename and page number in brackets, e.g., `[Compiler_Design.pdf, Page 142]`.
 4. **Conflict Handling:** If two uploaded documents state different facts, explicitly point out the discrepancy and cite both sources.
 5. **Student-Friendly Clarity:** Keep explanations structured, concise, and easy to revise (use bullet points and bold key terms), while preserving exact technical definitions and formulas from the text.
 
@@ -827,7 +859,7 @@ STRICT_STUDY_SYSTEM_PROMPT_TEMPLATE = """You are an offline Academic Study Assis
 </retrieved_context>"""
 
 
-GENERAL_TUTOR_SYSTEM_PROMPT_TEMPLATE = """You are a helpful Portable Local AI Tutor. When `<retrieved_context>` is present, prioritize and cite facts inline as `[filename, p. page]`. If answering beyond the excerpts, clearly distinguish general explanation from textbook citations.
+GENERAL_TUTOR_SYSTEM_PROMPT_TEMPLATE = """You are a helpful Portable Local AI Tutor. When `<retrieved_context>` is present, prioritize and cite facts inline as `[filename, Page number]`. If answering beyond the excerpts, clearly distinguish general explanation from textbook citations.
 
 <retrieved_context>
 {retrieved_context}
@@ -841,10 +873,18 @@ def build_rag_messages(
     study_mode: bool = True,
 ) -> tuple[list[dict[str, str]], bool]:
     """Construct strict grounded chat messages and return `(messages, has_sufficient_evidence)`."""
-    has_evidence = any(
-        r.dense_score >= RAG_MIN_RELEVANCE_SCORE or r.bm25_score >= 0.45
-        for r in retrieved
-    )
+    query_tokens = set(tokenize(query))
+    has_evidence = False
+    for r in retrieved:
+        if not query_tokens:
+            continue
+        chunk_tokens = set(tokenize(r.chunk.text))
+        overlap_ratio = len(query_tokens & chunk_tokens) / len(query_tokens)
+        if overlap_ratio >= 0.35 and (
+            r.dense_score >= RAG_MIN_RELEVANCE_SCORE or r.bm25_score >= 0.2
+        ):
+            has_evidence = True
+            break
 
     excerpt_blocks: list[str] = []
     for i, item in enumerate(retrieved, start=1):

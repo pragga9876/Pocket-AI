@@ -49,26 +49,54 @@
   }
 
   function renderMarkdown(text) {
-    let html = escapeHtml(text);
+    // Handle complete or in-progress <think>...</think> blocks from reasoning models (e.g., Qwen3)
+    let thinkHtml = "";
+    let bodyText = text;
+    const closedThink = bodyText.match(/<think>([\s\S]*?)<\/think>/i);
+    if (closedThink) {
+      const thought = escapeHtml(closedThink[1].trim()).replace(/\n/g, "<br />");
+      thinkHtml = `<details class="think-box"><summary>Model reasoning</summary><div class="think-body">${thought}</div></details>`;
+      bodyText = bodyText.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+    } else if (/<think>/i.test(bodyText)) {
+      const idx = bodyText.search(/<think>/i);
+      const partial = escapeHtml(bodyText.slice(idx + 7).trim()).replace(/\n/g, "<br />");
+      thinkHtml = `<details class="think-box" open><summary>Reasoning...</summary><div class="think-body">${partial}</div></details>`;
+      bodyText = bodyText.slice(0, idx).trim();
+    }
 
-    // Code blocks ```...```
-    html = html.replace(/```([\s\S]*?)```/g, (_, code) => `<pre><code>${code.trim()}</code></pre>`);
-    // Inline code
-    html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
-    // Highlight inline page citations [Book.pdf, p. 12]
+    let html = escapeHtml(bodyText);
+
+    // Protect fenced & inline code blocks from subsequent markdown regexes
+    const codePlaceholders = [];
+    html = html.replace(/```(?:\w+)?\n?([\s\S]*?)```/g, (_, code) => {
+      const idx = codePlaceholders.length;
+      codePlaceholders.push(`<pre><code>${code.trim()}</code></pre>`);
+      return `\u0000CODE${idx}\u0000`;
+    });
+    html = html.replace(/`([^`]+)`/g, (_, code) => {
+      const idx = codePlaceholders.length;
+      codePlaceholders.push(`<code>${code}</code>`);
+      return `\u0000CODE${idx}\u0000`;
+    });
+
+    // Highlight inline page citations [Book.pdf, Page 12], [Book.pdf, p. 12], or [EXCERPT ... | Page: 12]
     html = html.replace(
-      /\[([^\]\n]+?,\s*p\.\s*\d+[^\]\n]*)\]/gi,
+      /\[([^\]\n]+?(?:,|\|)\s*(?:p\.|page:?)\s*\d+[^\]\n]*)\]/gi,
       '<span class="cite-badge">[$1]</span>'
     );
     // Bold & italic
     html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     html = html.replace(/\*([^*]+)\*/g, "<em>$1</em>");
-    // Headings
+    // Headings & bullet lines
     html = html.replace(/^###\s+(.+)$/gm, "<h4>$1</h4>");
     html = html.replace(/^##\s+(.+)$/gm, "<h3>$1</h3>");
+    html = html.replace(/^[-*]\s+(.+)$/gm, "• $1");
     // Line breaks
     html = html.replace(/\n/g, "<br />");
-    return html;
+
+    // Restore protected code blocks
+    html = html.replace(/\u0000CODE(\d+)\u0000/g, (_, i) => codePlaceholders[Number(i)]);
+    return thinkHtml + html;
   }
 
   function toggleSidebar(open) {
@@ -374,7 +402,7 @@
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
 
-        const lines = buffer.split("\n");
+        const lines = buffer.split(/\r?\n/);
         buffer = lines.pop() || "";
 
         for (const line of lines) {
@@ -481,6 +509,11 @@
     });
   });
 
+  els.queryInput.addEventListener("input", () => {
+    els.queryInput.style.height = "auto";
+    els.queryInput.style.height = Math.min(els.queryInput.scrollHeight, 150) + "px";
+  });
+
   els.queryInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -493,6 +526,7 @@
     const q = els.queryInput.value.trim();
     if (!q) return;
     els.queryInput.value = "";
+    els.queryInput.style.height = "auto";
     sendQuery(q);
   });
 

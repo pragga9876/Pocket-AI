@@ -48,6 +48,7 @@ from rag_engine import (  # noqa: E402
     build_llm_payload,
     build_rag_messages,
 )
+from seed_resources import ensure_seed_resources  # noqa: E402
 
 LOGS_DIR.mkdir(parents=True, exist_ok=True)
 logging.basicConfig(
@@ -67,6 +68,9 @@ rag_store = PortableRAGStore()
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("Portable AI Tutor booting from USB root: %s", USB_ROOT)
+    seeded = ensure_seed_resources(STUDY_MATERIALS_DIR)
+    if seeded:
+        logger.info("Created starter study materials: %s", [p.name for p in seeded])
     # Start lightweight embedding server first if an embedding GGUF is present
     server_manager.start_embedding_server()
     sync_result = rag_store.sync_directory(force=False)
