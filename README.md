@@ -1,6 +1,6 @@
 # Portable Local AI Tutor
 
-An offline-first study tutor that runs a local language model and answers questions from your own notes and textbooks. The project combines a small browser UI, a FastAPI backend, llama.cpp inference, and hybrid document retrieval.
+An offline-first enterprise and field-operations workspace that runs a local language model and answers questions from your own manuals, policies, SOPs, and notes. The project combines a small browser UI, a FastAPI backend, llama.cpp inference, and hybrid document retrieval.
 
 The goal is to make a prepared copy of the project easy to carry and use on Windows, Linux, and macOS, with runtime data and model caches directed to the project drive. It is not a guarantee of zero writes to the host: the operating system, Python, browser, GPU drivers, or security software may still keep their own temporary data.
 
@@ -107,7 +107,7 @@ The setup script does not currently download the FastEmbed ONNX weights, and bac
 
 1. Start the application with the appropriate launcher.
 2. Add PDFs, `.md`, or `.txt` files using the sidebar upload/drop area, or copy them into `study_materials/` and select **Sync**.
-3. Keep **Strict Study Mode** enabled for source-grounded study questions.
+3. Keep **Strict Compliance Mode** enabled for source-grounded operational and compliance questions.
 4. Review the retrieved excerpts and page citations shown below each response.
 5. Use the **Model** dropdown to switch among GGUF models in `models/`. The inference process restarts when a model is changed.
 
@@ -175,6 +175,21 @@ The server binds to loopback by default and has no authentication. Do not expose
 The launchers and backend redirect common Python, Hugging Face, FastEmbed, and temporary-file locations into project folders. This keeps the application’s intended caches and data alongside the project, but does not control all host operating-system behavior. The browser stores its own history/cache according to browser settings.
 
 Chats and uploaded documents may contain sensitive information. Treat `data/chats/`, `study_materials/`, logs, and backups accordingly. The `.gitignore` excludes common generated/runtime paths, but review `git status` before every commit.
+
+## Git push checklist
+
+Study materials and private documents are excluded from Git by the repository's `.gitignore`. Before pushing source changes:
+
+```powershell
+git status --short
+git add README.md .gitignore backend/main.py backend/rag_engine.py models/models_manifest.json frontend/app.js frontend/index.html frontend/styles.css tests/test_tutor.py
+git diff --cached --stat
+git diff --cached --name-only
+git commit -m "Update portable AI workspace"
+git push origin main
+```
+
+The example `git add` command stages only source/configuration files; do not stage `study_materials/`, `vector_store/`, `data/`, `bin/`, model weights, or environment folders. Add paths explicitly instead of using `git add .`, especially when working with private study documents.
 
 ## Tests
 

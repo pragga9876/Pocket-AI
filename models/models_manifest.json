@@ -3,26 +3,34 @@
   "recommended_models": {
     "low": [
       {
-        "name": "Qwen3-1.7B-Q4_K_M.gguf",
-        "repo": "Qwen/Qwen3-1.7B-GGUF",
+        "name": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+        "repo": "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
         "quant": "Q4_K_M",
-        "approx_size_gb": 1.28,
-        "min_ram_gb": 4,
-        "notes": "Best ultra-light model for 4-8 GB RAM CPU-only laptops"
+        "approx_size_gb": 0.49,
+        "min_ram_gb": 2,
+        "notes": "Instant-boot 0.5B model for 2-4 GB RAM or legacy CPUs"
       },
       {
-        "name": "Phi-4-mini-instruct-Q4_K_M.gguf",
-        "repo": "bartowski/microsoft_Phi-4-mini-instruct-GGUF",
+        "name": "Qwen3-1.7B-Q4_K_M.gguf",
+        "repo": "unsloth/Qwen3-1.7B-GGUF",
         "quant": "Q4_K_M",
-        "approx_size_gb": 2.49,
-        "min_ram_gb": 6,
-        "notes": "Strong STEM/math reasoning for 8 GB RAM systems"
+        "approx_size_gb": 1.11,
+        "min_ram_gb": 4,
+        "notes": "Strong lightweight reasoning model for 4-8 GB RAM CPU-only laptops"
       }
     ],
     "mid": [
       {
+        "name": "qwen2.5-3b-instruct-q4_k_m.gguf",
+        "repo": "Qwen/Qwen2.5-3B-Instruct-GGUF",
+        "quant": "Q4_K_M",
+        "approx_size_gb": 2.10,
+        "min_ram_gb": 8,
+        "notes": "Fast 3B instruct model for 8-16 GB RAM laptops"
+      },
+      {
         "name": "Qwen3-8B-Q4_K_M.gguf",
-        "repo": "Qwen/Qwen3-8B-GGUF",
+        "repo": "unsloth/Qwen3-8B-GGUF",
         "quant": "Q4_K_M",
         "approx_size_gb": 5.03,
         "min_ram_gb": 12,
@@ -40,7 +48,7 @@
       },
       {
         "name": "Qwen3-14B-Q4_K_M.gguf",
-        "repo": "Qwen/Qwen3-14B-GGUF",
+        "repo": "unsloth/Qwen3-14B-GGUF",
         "quant": "Q4_K_M",
         "approx_size_gb": 9.00,
         "min_ram_gb": 24,
@@ -51,14 +59,14 @@
       {
         "name": "nomic-embed-text-v1.5.Q4_K_M.gguf",
         "repo": "nomic-ai/nomic-embed-text-v1.5-GGUF",
-        "approx_size_gb": 0.08,
+        "approx_size_gb": 0.084,
         "notes": "Run via llama-server --embedding for zero-Python-dependency CPU embeddings"
       },
       {
-        "name": "bge-small-en-v1.5-onnx",
-        "repo": "BAAI/bge-small-en-v1.5",
-        "approx_size_gb": 0.033,
-        "notes": "Used automatically if fastembed (ONNX Runtime) is bundled in portable Python"
+        "name": "bge-small-en-v1.5-q4_k_m.gguf",
+        "repo": "CompendiumLabs/bge-small-en-v1.5-gguf",
+        "approx_size_gb": 0.024,
+        "notes": "Ultra-compact 24 MB English embedding GGUF alternative"
       }
     ]
   }

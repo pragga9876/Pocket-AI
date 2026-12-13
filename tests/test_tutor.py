@@ -212,7 +212,9 @@ class TestRAGEngine(unittest.TestCase):
             self.assertIn("<retrieved_context>", messages[0]["content"])
             self.assertIn("Cellular_Biology.md", messages[0]["content"])
             self.assertIn("Conflict Handling", messages[0]["content"])
-            self.assertIn("[Compiler_Design.pdf, Page 142]", messages[0]["content"])
+            self.assertIn("[Safety_Manual.pdf, Page 42]", messages[0]["content"])
+            self.assertIn("Enterprise Field Operations Assistant", messages[0]["content"])
+            self.assertNotIn("Academic Study Assistant", messages[0]["content"])
 
             payload = build_llm_payload(messages, stream=True, study_mode=True)
             self.assertEqual(payload["temperature"], 0.1)

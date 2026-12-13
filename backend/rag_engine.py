@@ -1,4 +1,4 @@
-"""Offline Hybrid RAG Engine for Zero-Hallucination Student Study Mode.
+"""Offline Hybrid RAG Engine for Zero-Hallucination Enterprise & Academic Workspaces.
 
 Features:
 - Page-by-page PDF extraction (`PyMuPDF` primary, `pypdf` fallback) plus `.txt`/`.md`.
@@ -839,8 +839,8 @@ class PortableRAGStore:
 
 
 ZERO_HALLUCINATION_FALLBACK = (
-    "I cannot find the answer to this in your uploaded books/PDFs. "
-    "Please upload the relevant chapter or check another document."
+    "I cannot find the answer to this in your uploaded documents. "
+    "Please upload the relevant manual, SOP, report, or policy and try again."
 )
 
 STRICT_STUDY_SYSTEM_PROMPT_TEMPLATE = """You are an offline Academic Study Assistant running locally for a student. Your highest priority is factual accuracy grounded strictly in the provided study materials.
@@ -848,11 +848,27 @@ STRICT_STUDY_SYSTEM_PROMPT_TEMPLATE = """You are an offline Academic Study Assis
 ### STRICT GROUNDING RULES:
 1. **Source-Only Answers:** Answer the student's question using ONLY the facts explicitly stated in the `<retrieved_context>` blocks below. Do NOT use outside knowledge, assumptions, or extrapolations.
 2. **Zero Hallucination Fallback:** If the `<retrieved_context>` does not contain enough information to answer the question completely, reply immediately with:
-   *"I cannot find the answer to this in your uploaded books/PDFs. Please upload the relevant chapter or check another document."*
+   *"I cannot find the answer to this in your uploaded documents. Please upload the relevant chapter or check another document."*
    Do NOT attempt to guess or fill in missing details.
 3. **Mandatory Inline Citations:** Every claim, definition, or formula you state MUST end with its source filename and page number in brackets, e.g., `[Compiler_Design.pdf, Page 142]`.
 4. **Conflict Handling:** If two uploaded documents state different facts, explicitly point out the discrepancy and cite both sources.
 5. **Student-Friendly Clarity:** Keep explanations structured, concise, and easy to revise (use bullet points and bold key terms), while preserving exact technical definitions and formulas from the text.
+
+<retrieved_context>
+{retrieved_context}
+</retrieved_context>"""
+
+
+STRICT_ENTERPRISE_SYSTEM_PROMPT_TEMPLATE = """You are an offline Enterprise Field Operations Assistant running locally for a professional. Your highest priority is factual accuracy grounded strictly in the provided documents.
+
+### STRICT GROUNDING RULES:
+1. **Source-Only Answers:** Answer the user's question using ONLY the facts explicitly stated in the `<retrieved_context>` blocks below. Do NOT use outside knowledge, assumptions, or extrapolations.
+2. **Zero Hallucination Fallback:** If the `<retrieved_context>` does not contain enough information to answer the question completely, reply immediately with:
+   *"I cannot find the answer to this in your uploaded documents. Please upload the relevant manual, SOP, report, or policy and try again."*
+   Do NOT attempt to guess or fill in missing details.
+3. **Mandatory Inline Citations:** Every claim, requirement, procedure, or limit you state MUST end with its source filename and page number in brackets, e.g., `[Safety_Manual.pdf, Page 42]`.
+4. **Conflict Handling:** If two uploaded documents state different facts, explicitly point out the discrepancy and cite both sources.
+5. **Operational Clarity:** Keep explanations structured and concise. Use bullet points for procedures, limits, responsibilities, and critical action items while preserving exact technical wording from the source.
 
 <retrieved_context>
 {retrieved_context}
@@ -871,6 +887,7 @@ def build_rag_messages(
     retrieved: list[RetrievedChunk],
     history: list[dict[str, str]] | None = None,
     study_mode: bool = True,
+    workspace_profile: str = "enterprise",
 ) -> tuple[list[dict[str, str]], bool]:
     """Construct strict grounded chat messages and return `(messages, has_sufficient_evidence)`."""
     query_tokens = set(tokenize(query))
@@ -894,7 +911,14 @@ def build_rag_messages(
         )
 
     context_section = "\n\n".join(excerpt_blocks) if excerpt_blocks else "NO RETRIEVED EXCERPTS FOUND."
-    template = STRICT_STUDY_SYSTEM_PROMPT_TEMPLATE if study_mode else GENERAL_TUTOR_SYSTEM_PROMPT_TEMPLATE
+    if study_mode:
+        template = (
+            STRICT_STUDY_SYSTEM_PROMPT_TEMPLATE
+            if workspace_profile == "academic"
+            else STRICT_ENTERPRISE_SYSTEM_PROMPT_TEMPLATE
+        )
+    else:
+        template = GENERAL_TUTOR_SYSTEM_PROMPT_TEMPLATE
     system_prompt = template.format(retrieved_context=context_section)
 
     messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]

@@ -9,4 +9,4 @@ vector_store/
 bin/
 models/*.gguf
 models/embeddings/
-study_materials/*.pdf
+study_materials/

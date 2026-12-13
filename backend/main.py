@@ -104,6 +104,7 @@ class ChatRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=8000)
     chat_id: str | None = None
     study_mode: bool = True
+    workspace_profile: str = "enterprise"
     selected_sources: list[str] | None = None
     top_k: int = Field(default=6, ge=1, le=15)
 
@@ -121,7 +122,7 @@ def _load_chat(chat_id: str) -> dict[str, Any]:
         return json.loads(path.read_text(encoding="utf-8"))
     return {
         "chat_id": path.stem,
-        "title": "New Study Session",
+        "title": "New Audit & Query",
         "created_at": int(time.time()),
         "updated_at": int(time.time()),
         "messages": [],
@@ -247,7 +248,7 @@ def api_list_chats() -> dict[str, Any]:
             items.append(
                 {
                     "chat_id": data.get("chat_id", p.stem),
-                    "title": data.get("title", "Study Session"),
+                    "title": data.get("title", "Audit & Query"),
                     "updated_at": data.get("updated_at", 0),
                     "message_count": len(data.get("messages", [])),
                 }
@@ -296,6 +297,7 @@ async def api_chat(req: ChatRequest) -> StreamingResponse:
         retrieved=retrieved,
         history=chat_data["messages"],
         study_mode=req.study_mode,
+        workspace_profile=req.workspace_profile,
     )
 
     async def event_stream() -> AsyncGenerator[str, None]:

@@ -1,13 +1,16 @@
 (() => {
   "use strict";
 
-  const state = {
-    chatId: null,
-    studyMode: true,
-    selectedSources: new Set(),
-    streaming: false,
-    hardwareData: null,
-  };
+  
+   const state = {
+  chatId: null,
+  studyMode: true,
+  workspaceProfile: "enterprise",
+  selectedSources: new Set(),
+  streaming: false,
+  hardwareData: null,
+};
+
 
   const els = {
     sidebar: document.getElementById("sidebar"),
@@ -30,6 +33,11 @@
     modelSelect: document.getElementById("modelSelect"),
     studyModeToggle: document.getElementById("studyModeToggle"),
     studyModeLabel: document.getElementById("studyModeLabel"),
+    profilePills: document.querySelectorAll(".profile-pill"),
+    materialsSectionLabel: document.getElementById("materialsSectionLabel"),
+    savedSessionsLabel: document.getElementById("savedSessionsLabel"),
+    heroSubtitle: document.getElementById("heroSubtitle"),
+    starterGrid: document.querySelector(".starter-grid"),
     themeToggle: document.getElementById("themeToggle"),
     statusBanner: document.getElementById("statusBanner"),
     messagesContainer: document.getElementById("messagesContainer"),
@@ -46,6 +54,57 @@
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
+  }
+
+  const workspaceProfiles = {
+    academic: {
+      strictLabel: "Strict Study Mode",
+      newChatLabel: "+ New Study Session",
+      materialsLabel: "STUDY MATERIALS",
+      savedLabel: "SAVED SESSIONS",
+      heroSubtitle: "Running directly off your portable USB drive. Every answer in Strict Mode is grounded in your uploaded textbooks and notes with exact page citations—and refuses to guess.",
+      savedTitle: "Study Session",
+      starters: [
+        ["Summarize Key Concepts", "Get a structured overview with page citations", "Summarize the key concepts from my uploaded materials with exact page numbers."],
+        ["Exam Practice Quiz", "Generate citation-backed review questions", "Create 5 exam-style practice questions based strictly on my study materials, and cite where each answer appears."],
+        ["Extract Core Definitions", "Build a verified glossary from your PDFs", "List and define the core terminology found in my lecture notes with page references."],
+      ],
+    },
+    enterprise: {
+      strictLabel: "Strict Compliance Mode",
+      newChatLabel: "+ New Audit & Query",
+      materialsLabel: "KNOWLEDGE BASE & SOPs",
+      savedLabel: "AUDIT & QUERY LOGS",
+      heroSubtitle: "Air-gapped AI for confidential documents, legal files, medical manuals, and field SOPs. Answers strictly from your USB drive with page-level citations and zero data leakage.",
+      savedTitle: "Audit & Query",
+      starters: [
+        ["Summarize SOP & Action Items", "Extract key procedures and operational steps with citations", "Summarize the relevant SOP and extract the key action items from my uploaded documents, with page-level citations."],
+        ["Compliance & Clause Check", "Identify rules, limits, and critical clauses from uploaded docs", "Review the uploaded documents and identify compliance requirements, limits, and critical clauses with exact page citations."],
+        ["Field Troubleshooting Guide", "Generate step-by-step diagnostic instructions from manuals", "Create a step-by-step field troubleshooting guide based strictly on the uploaded manuals, with citations for every procedure."],
+      ],
+    },
+  };
+
+  function renderWorkspaceProfile(profile) {
+    state.workspaceProfile = profile;
+    const config = workspaceProfiles[profile];
+    els.profilePills.forEach((pill) => {
+      pill.classList.toggle("active", pill.dataset.profile === profile);
+    });
+    els.materialsSectionLabel.textContent = config.materialsLabel;
+    els.savedSessionsLabel.textContent = config.savedLabel;
+    els.heroSubtitle.textContent = config.heroSubtitle;
+    els.newChatBtn.textContent = config.newChatLabel;
+    els.studyModeLabel.textContent = state.studyMode ? config.strictLabel : "General Mode";
+    els.queryInput.placeholder = profile === "enterprise"
+      ? "Ask about SOPs, manuals, compliance, or field procedures grounded in your USB documents... (Enter to send, Shift+Enter for newline)"
+      : "Ask an academic question grounded in your uploaded USB documents... (Enter to send, Shift+Enter for newline)";
+    els.starterGrid.innerHTML = config.starters.map(([title, description, prompt]) =>
+      `<button class="starter-card" type="button" data-prompt="${escapeHtml(prompt)}">
+        <strong>${escapeHtml(title)}</strong>
+        <span>${escapeHtml(description)}</span>
+      </button>`
+    ).join("");
   }
 
   function renderMarkdown(text) {
@@ -255,16 +314,17 @@
       const data = await fetchJson("/api/chats");
       els.chatList.innerHTML = "";
       if (!data.chats.length) {
-        els.chatList.innerHTML = `<div class="doc-meta">No saved sessions yet.</div>`;
+        els.chatList.innerHTML = `<div class="doc-meta">No saved entries yet.</div>`;
         return;
       }
+      const savedTitle = workspaceProfiles[state.workspaceProfile].savedTitle;
       for (const c of data.chats) {
         const row = document.createElement("div");
         row.className = "chat-item" + (c.chat_id === state.chatId ? " active" : "");
 
         const title = document.createElement("div");
         title.className = "chat-title";
-        title.textContent = c.title || "Study Session";
+        title.textContent = c.title || savedTitle;
         title.addEventListener("click", () => loadChat(c.chat_id));
 
         const del = document.createElement("button");
@@ -336,7 +396,8 @@
     const details = document.createElement("details");
     details.className = "citations-box";
     const summary = document.createElement("summary");
-    summary.textContent = `Retrieved Textbook Evidence (${citations.length} excerpts)`;
+    const evidenceLabel = state.workspaceProfile === "enterprise" ? "Retrieved Compliance Evidence" : "Retrieved Study Evidence";
+    summary.textContent = `${evidenceLabel} (${citations.length} excerpts)`;
     details.appendChild(summary);
 
     for (const c of citations) {
@@ -384,6 +445,7 @@
           query: queryText,
           chat_id: state.chatId,
           study_mode: state.studyMode,
+          workspace_profile: state.workspaceProfile,
           selected_sources: state.selectedSources.size ? Array.from(state.selectedSources) : null,
         }),
       });
@@ -454,7 +516,12 @@
   els.studyModeToggle.addEventListener("click", () => {
     state.studyMode = !state.studyMode;
     els.studyModeToggle.classList.toggle("active", state.studyMode);
-    els.studyModeLabel.textContent = state.studyMode ? "Strict Study Mode" : "General Tutor";
+    const config = workspaceProfiles[state.workspaceProfile];
+    els.studyModeLabel.textContent = state.studyMode ? config.strictLabel : "General Mode";
+  });
+
+  els.profilePills.forEach((pill) => {
+    pill.addEventListener("click", () => renderWorkspaceProfile(pill.dataset.profile));
   });
 
   els.modelSelect.addEventListener("change", async () => {
@@ -501,12 +568,12 @@
     handleFilesUpload(e.dataTransfer.files);
   });
 
-  document.querySelectorAll(".starter-card").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const prompt = btn.getAttribute("data-prompt") || "";
-      els.queryInput.value = "";
-      sendQuery(prompt);
-    });
+  els.starterGrid.addEventListener("click", (event) => {
+    const btn = event.target.closest(".starter-card");
+    if (!btn) return;
+    const prompt = btn.getAttribute("data-prompt") || "";
+    els.queryInput.value = "";
+    sendQuery(prompt);
   });
 
   els.queryInput.addEventListener("input", () => {
@@ -530,6 +597,8 @@
     sendQuery(q);
   });
 
-  // Boot
+  // Boot in Enterprise & Field Ops mode.
+  renderWorkspaceProfile("enterprise");
   Promise.all([refreshHardwareAndModels(), refreshDocuments(), refreshChatList()]);
+  
 })();
