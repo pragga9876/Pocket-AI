@@ -1,3 +1,5 @@
+## Demo : https://youtu.be/0z099LOco-c
+
 # Portable Local AI Tutor
 
 An offline-first enterprise and field-operations workspace that runs a local language model and answers questions from your own manuals, policies, SOPs, and notes. The project combines a small browser UI, a FastAPI backend, llama.cpp inference, and hybrid document retrieval.
